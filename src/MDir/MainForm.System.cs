@@ -354,6 +354,9 @@ internal sealed partial class MainForm
             previous.Dispose();
 
         FillToolbar();
+        float scale = Settings.UiScale / 100f;
+        foreach (PaneControl pane in _panes)
+            pane.ApplyToolbarScale(scale);
     }
 
     // ---- language -----------------------------------------------------------------------------------------------

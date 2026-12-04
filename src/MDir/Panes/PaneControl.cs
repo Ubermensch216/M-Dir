@@ -35,6 +35,12 @@ internal sealed class PaneControl : Panel
     private readonly ToolStripButton _backButton;
     private readonly ToolStripButton _forwardButton;
     private readonly ToolStripButton _upButton;
+    private readonly ToolStripButton _newTabButton;
+    private readonly ToolStripButton _newFolderButton;
+    private readonly ToolStripButton _refreshButton;
+    private readonly ToolStripButton _compressButton;
+    private ToolStrip _leftToolbar = null!;
+    private ToolStrip _rightToolbar = null!;
     private readonly ToolStripStatusLabel _itemsLabel = new();
     private readonly ToolStripStatusLabel _selectionLabel = new();
     private readonly ToolStripStatusLabel _sizeLabel = new();
@@ -62,6 +68,14 @@ internal sealed class PaneControl : Panel
         _backButton = Glyphs.CreateButton(Glyphs.Back, "뒤로 (Alt+←)", (_, _) => Browser.GoBack());
         _forwardButton = Glyphs.CreateButton(Glyphs.Forward, "앞으로 (Alt+→)", (_, _) => Browser.GoForward());
         _upButton = Glyphs.CreateButton(Glyphs.Up, "상위 폴더 (Alt+↑)", (_, _) => Browser.GoUp());
+        _newTabButton = Glyphs.CreateButton(Glyphs.Add, "새 탭 (Ctrl+T)", (_, _) =>
+        {
+            NewTab();
+            FocusBrowser();
+        });
+        _newFolderButton = Glyphs.CreateButton(Glyphs.NewFolder, "새 폴더 (Ctrl+Shift+N)", (_, _) => NewFolderRequested?.Invoke(this, EventArgs.Empty));
+        _refreshButton = Glyphs.CreateButton(Glyphs.Refresh, "새로 고침 (F5)", (_, _) => Browser.RefreshView());
+        _compressButton = Glyphs.CreateButton(Glyphs.Archive, "압축 (Ctrl+Shift+Z)", (_, _) => CompressRequested?.Invoke(this, EventArgs.Empty));
 
         var status = new StatusStrip { SizingGrip = false };
         status.Items.AddRange([_itemsLabel, _selectionLabel, _sizeLabel]);
@@ -101,9 +115,17 @@ internal sealed class PaneControl : Panel
         };
         Browser.NavigationFailed += (_, e) => MessageBox.Show(FindForm(),
             Loc.F("'{0}' 위치를 열 수 없습니다.", e.Location.DisplayName), "M-Dir", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        Browser.ItemsChanged += (_, _) => UpdateStatus();
+        Browser.ItemsChanged += (_, _) =>
+        {
+            UpdateStatus();
+            UpdateActionButtonStates();
+        };
         Browser.ViewFocused += (_, _) => ViewFocused?.Invoke(this, EventArgs.Empty);
-        Browser.SelectionChanged += (_, _) => SelectionChanged?.Invoke(this, EventArgs.Empty);
+        Browser.SelectionChanged += (_, _) =>
+        {
+            UpdateActionButtonStates();
+            SelectionChanged?.Invoke(this, EventArgs.Empty);
+        };
         _filterBar.FilterChanged += (_, _) => ApplyFilterFromBar();
         _filterBar.PatternCommitted += (_, pattern) => FilterCommitted?.Invoke(this, pattern);
         _filterBar.Dismissed += (_, _) => FocusBrowser();
@@ -132,6 +154,12 @@ internal sealed class PaneControl : Panel
     /// <summary>Raised when the favorites menu's "organize" command was chosen.</summary>
     public event EventHandler? ManageFavoritesRequested;
 
+    /// <summary>Raised when this pane's "new folder" toolbar button was clicked.</summary>
+    public event EventHandler? NewFolderRequested;
+
+    /// <summary>Raised when this pane's "compress" toolbar button was clicked.</summary>
+    public event EventHandler? CompressRequested;
+
     /// <summary>Zero-based pane number (0 = top-left).</summary>
     public int Index { get; }
 
@@ -144,6 +172,20 @@ internal sealed class PaneControl : Panel
     internal PaneTabStrip TabStrip => _tabStrip;
 
     internal PaneFilterBar FilterBar => _filterBar;
+
+    internal ToolStrip LeftToolbar => _leftToolbar;
+
+    internal ToolStrip RightToolbar => _rightToolbar;
+
+    internal ToolStripButton NewTabButton => _newTabButton;
+
+    internal ToolStripButton NewFolderButton => _newFolderButton;
+
+    internal ToolStripButton RefreshButton => _refreshButton;
+
+    internal ToolStripButton CompressButton => _compressButton;
+
+    internal string? CurrentFolderPath => Browser.CurrentLocation?.FileSystemPath is { } path && Directory.Exists(path) ? path : null;
 
     /// <summary>The pane's own folder tree is switched on (saved with the workspace).</summary>
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
@@ -510,8 +552,24 @@ internal sealed class PaneControl : Panel
 
     private Control BuildNavigationBar()
     {
-        var left = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Fill, CanOverflow = false };
-        left.Items.AddRange([_backButton, _forwardButton, _upButton]);
+        var left = new ToolStrip
+        {
+            GripStyle = ToolStripGripStyle.Hidden,
+            Dock = DockStyle.Fill,
+            CanOverflow = false,
+            Padding = new Padding(LogicalToDeviceUnits(1), LogicalToDeviceUnits(2), LogicalToDeviceUnits(1), LogicalToDeviceUnits(2)),
+        };
+        left.Items.AddRange([
+            _backButton,
+            _forwardButton,
+            _upButton,
+            new ToolStripSeparator(),
+            _newTabButton,
+            _newFolderButton,
+            new ToolStripSeparator(),
+            _refreshButton,
+        ]);
+        _leftToolbar = left;
 
         var locations = new ToolStripDropDownButton(Glyphs.ChevronDown)
         {
@@ -526,13 +584,19 @@ internal sealed class PaneControl : Panel
         favorites.DropDownOpening += (_, _) => FillFavoritesMenu(favorites);
         favorites.DropDownItems.Add(new ToolStripMenuItem("…"));
 
-        var refresh = Glyphs.CreateButton(Glyphs.Refresh, "새로 고침 (F5)", (_, _) => Browser.RefreshView());
         var viewDropDown = new ToolStripDropDownButton(Glyphs.ViewList) { Font = Glyphs.Font, ToolTipText = "보기" };
         foreach (ViewPreset preset in ViewPreset.All)
             viewDropDown.DropDownItems.Add(new ToolStripMenuItem(preset.Name, null, (_, _) => Browser.SetViewMode(preset.Mode, preset.IconSize)) { Font = Font });
 
-        var right = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Fill, CanOverflow = false };
-        right.Items.AddRange([favorites, locations, refresh, viewDropDown]);
+        var right = new ToolStrip
+        {
+            GripStyle = ToolStripGripStyle.Hidden,
+            Dock = DockStyle.Fill,
+            CanOverflow = false,
+            Padding = new Padding(LogicalToDeviceUnits(1), LogicalToDeviceUnits(2), LogicalToDeviceUnits(1), LogicalToDeviceUnits(2)),
+        };
+        right.Items.AddRange([favorites, locations, new ToolStripSeparator(), _compressButton, viewDropDown]);
+        _rightToolbar = right;
 
         var bar = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 3, RowCount = 1 };
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -542,6 +606,19 @@ internal sealed class PaneControl : Panel
         bar.Controls.Add(_address, 1, 0);
         bar.Controls.Add(right, 2, 0);
         return bar;
+    }
+
+    internal void ApplyToolbarScale(float scale)
+    {
+        Font glyphFont = Glyphs.ForScale(scale);
+        foreach (ToolStrip strip in new[] { _leftToolbar, _rightToolbar })
+        {
+            foreach (ToolStripItem item in strip.Items)
+            {
+                if (item is ToolStripButton or ToolStripDropDownButton)
+                    item.Font = glyphFont;
+            }
+        }
     }
 
     /// <summary>Rebuilt on every opening so favorites added elsewhere show up.</summary>
@@ -650,8 +727,16 @@ internal sealed class PaneControl : Panel
         _forwardButton.Enabled = Browser.CanGoForward;
         _upButton.Enabled = Browser.CanGoUp;
         _address.Text = Browser.CurrentLocation?.DisplayName ?? string.Empty;
+        UpdateActionButtonStates();
         UpdateStatus();
         StateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpdateActionButtonStates()
+    {
+        bool hasFolder = CurrentFolderPath is not null;
+        _newFolderButton.Enabled = hasFolder;
+        _compressButton.Enabled = hasFolder && Browser.SelectedCount > 0;
     }
 
     private void ApplyFilterFromBar()

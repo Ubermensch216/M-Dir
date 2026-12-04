@@ -103,6 +103,10 @@ internal sealed partial class MainForm
         Add("tools.compareFolders", "폴더 비교 및 동기화(&D)...", tools, OpenCompareFolders, can: () => ComparePair() is not null);
         Add("tools.hash", "파일 해시(&H)...", tools, OpenHash, can: () => HasSelection);
         Add("tools.createHardLink", "하드 링크 만들기(&L)...", tools, CreateHardLinkWithDialog, can: () => HasSelection);
+        Add("tools.compress", "압축(&Z)...", tools, () => OpenCompress(), [Keys.Control | Keys.Shift | Keys.Z],
+            can: () => HasSelection && CurrentFolderPath is not null, glyph: Glyphs.Archive);
+        Add("tools.extract", "압축 풀기(&U)...", tools, () => OpenExtract(),
+            can: () => SelectedArchivePath(ActiveBrowser) is not null && CurrentFolderPath is not null, glyph: Glyphs.Extract);
     }
 
     // ---- list export -----------------------------------------------------------------------------------------
@@ -502,5 +506,58 @@ internal sealed partial class MainForm
 
         if (LinkPathPicker(HardLinks.SuggestLinkPath(paths[0])) is { } linkPath)
             CreateHardLink(paths[0], linkPath);
+    }
+
+    // ---- archive (compress / extract) ------------------------------------------------------------------------
+
+    private static string? SelectedArchivePath(ExplorerBrowserHost browser)
+    {
+        IReadOnlyList<string> paths = browser.GetSelectedPaths();
+        return paths.Count == 1 && File.Exists(paths[0]) && FileArchive.IsArchivePath(paths[0]) ? paths[0] : null;
+    }
+
+    /// <summary>Opens the compression dialog for <paramref name="targetPane"/> (or the active pane).</summary>
+    internal void OpenCompress(PaneControl? targetPane = null)
+    {
+        PaneControl pane = targetPane ?? _activePane;
+        if (pane.CurrentFolderPath is not { } folder)
+            return;
+
+        IReadOnlyList<string> paths = pane.Browser.GetSelectedPaths();
+        if (paths.Count == 0)
+        {
+            ReportError(Loc.T("압축할 파일이나 폴더를 선택하세요."));
+            return;
+        }
+
+        using var dialog = new CompressDialog(paths, folder) { Silent = SilentFileOperations };
+        if (RunDialog(dialog) == DialogResult.OK && dialog.CreatedArchivePath is { } created)
+        {
+            _folderSizes.Clear();
+            pane.Browser.RefreshView();
+            _ = pane.Browser.SelectPathAsync(created, TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>Opens the extraction dialog for the selected archive in <paramref name="targetPane"/> (or the active pane).</summary>
+    internal void OpenExtract(PaneControl? targetPane = null)
+    {
+        PaneControl pane = targetPane ?? _activePane;
+        if (pane.CurrentFolderPath is not { } folder)
+            return;
+
+        if (SelectedArchivePath(pane.Browser) is not { } archivePath)
+        {
+            ReportError(Loc.T("압축을 풀 파일(.zip, .tar.gz, .tgz, .tar)을 하나 선택하세요."));
+            return;
+        }
+
+        using var dialog = new ExtractDialog(archivePath, folder) { Silent = SilentFileOperations };
+        if (RunDialog(dialog) == DialogResult.OK && dialog.ExtractedFolder is { } extracted)
+        {
+            _folderSizes.Clear();
+            pane.Browser.RefreshView();
+            _ = pane.Browser.SelectPathAsync(extracted, TimeSpan.FromSeconds(3));
+        }
     }
 }

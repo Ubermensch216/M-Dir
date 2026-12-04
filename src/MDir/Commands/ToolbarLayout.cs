@@ -14,7 +14,7 @@ internal static class ToolbarLayout
     [
         "go.back", "go.forward", "go.up", "view.refresh", Separator,
         "tab.new", "file.newFolder", Separator,
-        "edit.cut", "edit.copy", "edit.paste", "edit.delete", Separator,
+        "edit.cut", "edit.copy", "edit.paste", "edit.delete", "tools.compress", Separator,
         "view.tree", "view.filter", "view.preview", Layouts, "view.finder",
     ];
 

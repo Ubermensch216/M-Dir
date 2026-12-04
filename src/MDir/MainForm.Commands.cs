@@ -18,6 +18,7 @@ internal sealed partial class MainForm
     private readonly CommandRegistry _commands = new();
     private readonly System.Windows.Forms.Timer _stateTimer = new() { Interval = 400 };
     private readonly List<(Command Command, ToolStripItem Item)> _toolbarItems = [];
+    private readonly List<Image> _toolbarImages = [];
     private ToolStrip? _toolbar;
     private MenuStrip? _menu;
     private FavoritesMenu? _favoritesMenu;
@@ -104,7 +105,7 @@ internal sealed partial class MainForm
         Add("file.autoWorkspace", "종료 시 저장, 시작 시 복원(&W)", file, () => SetAutoWorkspace(!Settings.AutoWorkspace),
             can: () => _profile is not null, check: () => Settings.AutoWorkspace);
         Add("file.newFolder", "새 폴더(&F)", file, () => _ = NewFolderAsync(), [Keys.Control | Keys.Shift | Keys.N],
-            can: () => CurrentFolderPath is not null, glyph: "");
+            can: () => CurrentFolderPath is not null, glyph: Glyphs.NewFolder);
         Add("file.exit", "끝내기(&X)", file, Close, [Keys.Alt | Keys.F4], native: true);
 
         // Edit: the shell view handles these keys itself while it has focus, so the defaults are native.
@@ -318,6 +319,7 @@ internal sealed partial class MainForm
         ToolStripItem[] Tools() =>
         [
             Item("tools.search"), Item("tools.folderSize"), Item("tools.multiRename"), Item("tools.compareFolders"), Item("tools.hash"), Item("tools.createHardLink"), Sep(),
+            Item("tools.compress"), Item("tools.extract"), Sep(),
             Item("tools.openCmd"), Item("tools.openPowerShell"), Item("tools.openExplorer"), Sep(),
             Item("tools.shortcuts"), Item("tools.toolbar"), Item("tools.finderLocation"),
         ];
@@ -385,6 +387,13 @@ internal sealed partial class MainForm
     /// <summary>The toolbar tokens in use: the saved ones, or the default toolbar.</summary>
     internal IReadOnlyList<string> ToolbarTokens => ToolbarLayout.Resolve(Settings.ToolbarItems, id => _commands.TryGet(id, out _));
 
+    private void DisposeToolbarImages()
+    {
+        foreach (Image image in _toolbarImages)
+            image.Dispose();
+        _toolbarImages.Clear();
+    }
+
     /// <summary>(Re)creates the toolbar buttons from <see cref="ToolbarTokens"/>.</summary>
     private void FillToolbar()
     {
@@ -396,6 +405,14 @@ internal sealed partial class MainForm
             old.Dispose();
         toolbar.Items.Clear();
         _toolbarItems.Clear();
+        DisposeToolbarImages();
+
+        float scale = Settings.UiScale / 100f;
+        Font glyphFont = Glyphs.ForScale(scale);
+        int imageSize = LogicalToDeviceUnits(Math.Max(16, (int)Math.Ceiling(16 * 1.15 * scale)));
+        Padding buttonPadding = new(LogicalToDeviceUnits(2), LogicalToDeviceUnits(2), LogicalToDeviceUnits(2), LogicalToDeviceUnits(2));
+        toolbar.ImageScalingSize = new Size(imageSize, imageSize);
+        toolbar.Padding = new Padding(LogicalToDeviceUnits(2), LogicalToDeviceUnits(2), LogicalToDeviceUnits(2), LogicalToDeviceUnits(2));
 
         var toolbarTips = new List<(Command, ToolStripButton)>();
         foreach (string token in ToolbarTokens)
@@ -406,24 +423,41 @@ internal sealed partial class MainForm
             }
             else if (token == ToolbarLayout.Layouts)
             {
-                toolbar.Items.Add(CreateLayoutDropDown());
+                ToolStripDropDownButton layouts = CreateLayoutDropDown(glyphFont, buttonPadding);
+                toolbar.Items.Add(layouts);
             }
             else
             {
                 Command command = _commands.Get(token);
-                var button = command.Image is { } image
-                    ? new ToolStripButton(command.DisplayText, image)
+                ToolStripButton button;
+                if (command.Image is { } image)
+                {
+                    Image toolbarImage = image;
+                    if (command.Id == "view.finder" && FinderIcon(imageSize) is { } scaled)
+                    {
+                        _toolbarImages.Add(scaled);
+                        toolbarImage = scaled;
+                    }
+
+                    button = new ToolStripButton(command.DisplayText, toolbarImage)
                     {
                         DisplayStyle = ToolStripItemDisplayStyle.Image,
                         ImageScaling = ToolStripItemImageScaling.None,
+                        Padding = buttonPadding,
                         Tag = command,
-                    }
-                    : new ToolStripButton(command.Glyph ?? command.DisplayText)
+                    };
+                }
+                else
+                {
+                    button = new ToolStripButton(command.Glyph ?? command.DisplayText)
                     {
                         DisplayStyle = ToolStripItemDisplayStyle.Text,
+                        Padding = buttonPadding,
                         Tag = command,
-                        Font = command.Glyph is null ? toolbar.Font : Glyphs.Font,
+                        Font = command.Glyph is null ? toolbar.Font : glyphFont,
                     };
+                }
+
                 button.Click += (_, _) => Run(command);
                 toolbar.Items.Add(button);
                 toolbarTips.Add((command, button));
@@ -439,9 +473,15 @@ internal sealed partial class MainForm
         RefreshCommandStates();
     }
 
-    private ToolStripDropDownButton CreateLayoutDropDown()
+    private ToolStripDropDownButton CreateLayoutDropDown(Font glyphFont, Padding buttonPadding)
     {
-        var layouts = new ToolStripDropDownButton(Glyphs.Layouts) { DisplayStyle = ToolStripItemDisplayStyle.Text, Font = Glyphs.Font, ToolTipText = Loc.T("창 레이아웃") };
+        var layouts = new ToolStripDropDownButton(Glyphs.Layouts)
+        {
+            DisplayStyle = ToolStripItemDisplayStyle.Text,
+            Font = glyphFont,
+            Padding = buttonPadding,
+            ToolTipText = Loc.T("창 레이아웃"),
+        };
         int iconSize = LogicalToDeviceUnits(16);
         foreach (PaneLayout paneLayout in PaneLayout.All)
         {
@@ -591,9 +631,12 @@ internal sealed partial class MainForm
     }
 
     /// <summary>Creates "새 폴더" in the active folder, selects it and starts renaming it.</summary>
-    internal async Task NewFolderAsync()
+    internal Task NewFolderAsync() => NewFolderAsync(_activePane);
+
+    /// <summary>Creates "새 폴더" in <paramref name="pane"/>'s folder, selects it and starts renaming it.</summary>
+    internal async Task NewFolderAsync(PaneControl pane)
     {
-        if (CurrentFolderPath is not { } folder)
+        if (pane.CurrentFolderPath is not { } folder)
             return;
 
         (FileOperationResult result, string? path) = CreateFileOperations().NewFolder(folder, "새 폴더");
@@ -602,8 +645,8 @@ internal sealed partial class MainForm
             return;
 
         // The new folder shows up in the view a moment after it exists.
-        if (await ActiveBrowser.SelectPathAsync(path, TimeSpan.FromSeconds(3)) && !SilentFileOperations)
-            ActiveBrowser.BeginRename();
+        if (await pane.Browser.SelectPathAsync(path, TimeSpan.FromSeconds(3)) && !SilentFileOperations)
+            pane.Browser.BeginRename();
     }
 
     private PaneControl? NextVisiblePane()

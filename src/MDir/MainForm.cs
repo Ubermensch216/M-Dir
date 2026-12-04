@@ -82,6 +82,8 @@ internal sealed partial class MainForm : Form, IMessageFilter
             pane.Browser.FolderSizes = FolderSizeSource;
             pane.Browser.FolderSizeColumn = Settings.FolderSizeColumn;
             pane.ManageFavoritesRequested += (_, _) => ManageFavorites();
+            pane.NewFolderRequested += (_, _) => _ = NewFolderAsync(pane);
+            pane.CompressRequested += (_, _) => OpenCompress(pane);
             pane.FilterCommitted += (_, pattern) => RememberFilter(pattern);
             pane.ColorRules = ActiveColorRules;
             pane.SetRecentFilters(Settings.RecentFilters);
@@ -337,6 +339,7 @@ internal sealed partial class MainForm : Form, IMessageFilter
             }
 
             _baseFont = null;
+            DisposeToolbarImages();
         }
 
         base.Dispose(disposing);

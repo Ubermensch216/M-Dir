@@ -334,7 +334,7 @@ internal sealed partial class MainForm
             UpdateFinder();
     }
 
-    private static Image? FinderIcon()
+    private static Image? FinderIcon(int size = 16)
     {
         try
         {
@@ -342,8 +342,7 @@ internal sealed partial class MainForm
             if (stream is null)
                 return null;
 
-            // The 16 px picture; the toolbar is scaled by the window font, not by this image.
-            using var icon = new Icon(stream, new Size(16, 16));
+            using var icon = new Icon(stream, new Size(size, size));
             return icon.ToBitmap();
         }
         catch (Exception ex) when (ex is ArgumentException or IOException)
