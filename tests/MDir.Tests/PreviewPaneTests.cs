@@ -348,7 +348,7 @@ public class PreviewPaneTests(ITestOutputHelper output)
         using var dir = new TempDirectory();
         File.WriteAllText(dir.File("utf8.txt"), "안녕하세요\r\nsecond", new UTF8Encoding(false));
         File.WriteAllBytes(dir.File("cp949.log"), Encoding.GetEncoding(949).GetBytes("한글 로그 파일입니다"));
-        File.WriteAllText(dir.File("huge.md"), new string('y', TextFile.DefaultLimit + 5000));
+        File.WriteAllText(dir.File("huge.cs"), new string('y', TextFile.DefaultLimit + 5000));
         File.WriteAllText(dir.File("data.unknownext"), "plain words in an unknown file type");
 
         RunPane(async (form, pane) =>
@@ -364,7 +364,7 @@ public class PreviewPaneTests(ITestOutputHelper output)
             Assert.Equal("한글 로그 파일입니다", ((TextBox)pane.View!).Text);
             Assert.Contains("CP949", pane.Detail);
 
-            await pane.ShowAsync(Loc(dir.File("huge.md")), 1);
+            await pane.ShowAsync(Loc(dir.File("huge.cs")), 1);
             Assert.Equal(TextFile.DefaultLimit, ((TextBox)pane.View!).Text.Length);
             Assert.Contains("앞부분", pane.Detail);
 

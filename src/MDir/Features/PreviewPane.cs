@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using MDir.Localization;
 using MDir.Features.Hwp;
+using MDir.Features.Markdown;
 using MDir.Features.Office;
 using MDir.Shell;
 
@@ -33,6 +34,9 @@ internal enum PreviewKind
 
     /// <summary>The built-in Hancom (.hwp/.hwpx) document viewer.</summary>
     Document,
+
+    /// <summary>The built-in rendered Markdown viewer (benchmarked from M-md).</summary>
+    Markdown,
 }
 
 /// <summary>
@@ -57,12 +61,23 @@ internal sealed class PreviewPane : Panel
     private readonly ToolStrip _imageBar = new() { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, Visible = false, CanOverflow = false };
     private readonly ToolStrip _textBar = new() { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, Visible = false, CanOverflow = false };
     private readonly ToolStrip _documentBar = new() { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, Visible = false, CanOverflow = false };
+    private readonly ToolStrip _markdownBar = new() { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden, Visible = false, CanOverflow = true };
     private readonly ToolStripButton _docPrevButton;
     private readonly ToolStripLabel _pageLabel = new() { AutoSize = true };
     private readonly ToolStripButton _docNextButton;
     private readonly ToolStripSeparator _docNavSep = new();
     private readonly ToolStripButton _wrapButton = new("줄 바꿈") { CheckOnClick = true, ToolTipText = "긴 줄을 창 너비에서 줄 바꿈", DisplayStyle = ToolStripItemDisplayStyle.Text };
     private readonly ToolStripTextBox _findBox = new() { AutoSize = false, Width = 150, ToolTipText = "찾을 글 (Enter: 다음, Shift+Enter: 이전)" };
+    private readonly ToolStripButton _mdPreviewButton = new("미리보기") { Checked = true, ToolTipText = "마크다운 렌더링 미리보기", DisplayStyle = ToolStripItemDisplayStyle.Text };
+    private readonly ToolStripButton _mdSourceButton = new("소스 보기") { Checked = false, ToolTipText = "마크다운 원본 소스 보기", DisplayStyle = ToolStripItemDisplayStyle.Text };
+    private readonly ToolStripDropDownButton _mdTocButton = new("목차") { ToolTipText = "문서 목차로 이동", DisplayStyle = ToolStripItemDisplayStyle.Text };
+    private readonly ToolStripDropDownButton _mdThemeButton = new("테마") { ToolTipText = "미리보기 테마 (자동 / 라이트 / 다크 / 세피아)", DisplayStyle = ToolStripItemDisplayStyle.Text };
+    private readonly ToolStripSeparator _mdPreviewSep = new();
+    private readonly ToolStripButton _mdZoom100Button;
+    private readonly ToolStripButton _mdZoomInButton;
+    private readonly ToolStripButton _mdZoomOutButton;
+    private readonly ToolStripButton _mdWrapButton = new("줄 바꿈") { CheckOnClick = true, ToolTipText = "긴 줄을 창 너비에서 줄 바꿈", DisplayStyle = ToolStripItemDisplayStyle.Text };
+    private readonly ToolStripTextBox _mdFindBox = new() { AutoSize = false, Width = 120, ToolTipText = "찾을 글 (Enter: 다음, Shift+Enter: 이전)" };
     private readonly ToolStripButton _slideshowButton = new("슬라이드쇼") { CheckOnClick = true, ToolTipText = "몇 초마다 다음 그림을 보여 줍니다", DisplayStyle = ToolStripItemDisplayStyle.Text };
     private readonly Panel _content = new() { Dock = DockStyle.Fill };
 
@@ -71,7 +86,12 @@ internal sealed class PreviewPane : Panel
     private Color _frameColor = SystemColors.ControlDark;
     private Control? _view;
     private RhwpJob? _rhwpJob;
+    private MarkdownSession? _markdownSession;
+    private bool _markdownSourceMode;
+    private MarkdownTheme _markdownTheme = MarkdownTheme.Auto;
     private int _version;
+
+    private sealed record MarkdownSession(string Path, string Name, string Type, string Size, TextPreviewData Data);
 
     public PreviewPane()
     {
@@ -121,8 +141,45 @@ internal sealed class PreviewPane : Panel
             CreateAnyDocumentButton("－", "축소 (Ctrl+마우스 휠)", view => view.ZoomBy(0.8), html => html.ZoomBy(0.8)),
         ]);
 
-        // Z-order: fill last, so the bars dock first (top to bottom: title, detail, image bar, text bar, document bar).
+        _mdPreviewButton.Click += (_, _) => SetMarkdownSourceMode(false);
+        _mdSourceButton.Click += (_, _) => SetMarkdownSourceMode(true);
+        _mdWrapButton.CheckedChanged += (_, _) => SetWordWrap(_mdWrapButton.Checked);
+        BuildMarkdownThemeMenu();
+        _mdZoom100Button = CreateMarkdownButton("100%", "실제 크기", view => view.ActualSize());
+        _mdZoomInButton = CreateMarkdownButton("＋", "확대 (Ctrl+마우스 휠)", view => view.ZoomBy(1.25));
+        _mdZoomOutButton = CreateMarkdownButton("－", "축소 (Ctrl+마우스 휠)", view => view.ZoomBy(0.8));
+        var mdFindPrevious = new ToolStripButton("▲", null, (_, _) => FindNext(_mdFindBox.Text, forward: false)) { ToolTipText = "이전 찾기", DisplayStyle = ToolStripItemDisplayStyle.Text };
+        var mdFindNext = new ToolStripButton("▼", null, (_, _) => FindNext(_mdFindBox.Text, forward: true)) { ToolTipText = "다음 찾기", DisplayStyle = ToolStripItemDisplayStyle.Text };
+        _mdFindBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                FindNext(_mdFindBox.Text, forward: !e.Shift);
+                e.Handled = e.SuppressKeyPress = true;
+            }
+        };
+        _markdownBar.Items.AddRange(
+        [
+            _mdPreviewButton,
+            _mdSourceButton,
+            new ToolStripSeparator(),
+            _mdTocButton,
+            _mdThemeButton,
+            _mdPreviewSep,
+            _mdZoom100Button,
+            _mdZoomInButton,
+            _mdZoomOutButton,
+            _mdWrapButton,
+            new ToolStripSeparator(),
+            new ToolStripLabel("찾기"),
+            _mdFindBox,
+            mdFindPrevious,
+            mdFindNext,
+        ]);
+
+        // Z-order: fill last, so the bars dock first (top to bottom: title, detail, image bar, text bar, document bar, markdown bar).
         Controls.Add(_content);
+        Controls.Add(_markdownBar);
         Controls.Add(_documentBar);
         Controls.Add(_textBar);
         Controls.Add(_imageBar);
@@ -143,7 +200,19 @@ internal sealed class PreviewPane : Panel
         _title.BackColor = _detail.BackColor = header;
         _headerLine.BackColor = _frameColor;
         Invalidate();
+
+        if (_view is MarkdownView mdView && _markdownSession is { } session && _markdownTheme == MarkdownTheme.Auto)
+        {
+            MarkdownTheme desired = MarkdownHtml.ResolveTheme(_markdownTheme, IsDarkBackground);
+            if (desired != mdView.ResolvedTheme)
+            {
+                MarkdownRenderResult rendered = MarkdownDocument.Render(session.Path, session.Data, _markdownTheme, IsDarkBackground);
+                mdView.Reload(rendered);
+            }
+        }
     }
+
+    internal bool IsDarkBackground => BackColor.GetBrightness() < 0.5f;
 
     internal Color FrameColor => _frameColor;
 
@@ -205,16 +274,58 @@ internal sealed class PreviewPane : Panel
 
     internal bool TextBarVisible => _textBar.Visible;
 
+    internal bool MarkdownBarVisible => _markdownBar.Visible;
+
     internal bool WordWrapOn => _view is TextBox { WordWrap: true };
+
+    /// <summary>When true, Markdown files are shown as raw source text instead of rendered HTML preview.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public bool MarkdownSourceMode
+    {
+        get => _markdownSourceMode;
+        set => SetMarkdownSourceMode(value);
+    }
+
+    /// <summary>Selected Markdown preview colour theme (Auto follows M-Dir's light/dark mode).</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    internal MarkdownTheme MarkdownPreviewTheme
+    {
+        get => _markdownTheme;
+        set => SetMarkdownTheme(value);
+    }
 
     /// <summary>True for the image types the built-in viewer opens (by file extension).</summary>
     internal static bool IsImagePath(string path) => ImageExtensions.Contains(Path.GetExtension(path));
+
+    /// <summary>Switches between rendered Markdown preview (false) and raw source view (true).</summary>
+    public void SetMarkdownSourceMode(bool sourceMode)
+    {
+        bool changed = _markdownSourceMode != sourceMode;
+        _markdownSourceMode = sourceMode;
+        UpdateMarkdownBarState();
+        if (changed && _markdownSession is { } session)
+            ShowCurrentMarkdown(session);
+    }
+
+    /// <summary>Switches the Markdown preview colour theme (Auto / Light / Dark / Sepia).</summary>
+    internal void SetMarkdownTheme(MarkdownTheme theme)
+    {
+        _markdownTheme = theme;
+        UpdateMarkdownThemeChecks();
+        if (_view is MarkdownView mdView && _markdownSession is { } session)
+        {
+            MarkdownRenderResult rendered = MarkdownDocument.Render(session.Path, session.Data, _markdownTheme, IsDarkBackground);
+            mdView.Reload(rendered);
+        }
+    }
 
     /// <summary>Wraps long lines of the text viewer at the window width, or scrolls them sideways.</summary>
     public void SetWordWrap(bool wrap)
     {
         if (_wrapButton.Checked != wrap)
             _wrapButton.Checked = wrap;
+        if (_mdWrapButton.Checked != wrap)
+            _mdWrapButton.Checked = wrap;
 
         if (_view is TextBox box)
         {
@@ -224,12 +335,18 @@ internal sealed class PreviewPane : Panel
     }
 
     /// <summary>
-    /// Selects the next (or previous) occurrence of <paramref name="text"/> in the text viewer, ignoring case, and
-    /// wraps around at the end. Returns false when there is no text viewer or the text does not occur.
+    /// Selects the next (or previous) occurrence of <paramref name="text"/> in the text or Markdown viewer,
+    /// ignoring case, and wraps around at the end. Returns false when not applicable or not found.
     /// </summary>
     public bool FindNext(string text, bool forward)
     {
-        if (_view is not TextBox box || text.Length == 0)
+        if (text.Length == 0)
+            return false;
+
+        if (_view is MarkdownView mdView)
+            return mdView.FindNext(text, forward);
+
+        if (_view is not TextBox box)
             return false;
 
         string content = box.Text;
@@ -326,12 +443,14 @@ internal sealed class PreviewPane : Panel
     {
         _rhwpJob?.Cancel();
         _rhwpJob = null;
+        _markdownSession = null;
         SetView(null, PreviewKind.None);
         _title.Text = string.Empty;
         _detail.Text = string.Empty;
         _imageBar.Visible = false;
         _textBar.Visible = false;
         _documentBar.Visible = false;
+        _markdownBar.Visible = false;
     }
 
     private async Task ShowFileAsync(ShellLocation item, string path, int version)
@@ -420,6 +539,18 @@ internal sealed class PreviewPane : Panel
 
             SetView(null, PreviewKind.None);
         }
+        else if (MarkdownDocument.IsMarkdownPath(path))
+        {
+            TextPreviewData? text = await LoadOrNull(() => TextFile.Read(path));
+            if (version != _version)
+                return;
+
+            if (text is { IsBinary: false })
+            {
+                await ShowMarkdownAsync(new MarkdownSession(path, name, type, size, text), version);
+                return;
+            }
+        }
         else if (TextFile.IsKnownText(path))
         {
             TextPreviewData? text = await LoadOrNull(() => TextFile.Read(path));
@@ -504,6 +635,15 @@ internal sealed class PreviewPane : Panel
 
     private void ShowText(string name, string type, string size, TextPreviewData data)
     {
+        TextBox box = CreateTextBox(data.Text);
+        SetView(box, PreviewKind.Text);
+        _textBar.Visible = true;
+        string truncated = data.Truncated ? Loc.F(" · 앞부분 {0}만 표시", FormatSize(TextFile.DefaultLimit)) : string.Empty;
+        SetHeader(name, $"{type} · {size} · {data.EncodingName}{truncated} · {Loc.T("내장 뷰어")}");
+    }
+
+    private TextBox CreateTextBox(string text)
+    {
         bool wrap = _wrapButton.Checked;
         var box = new TextBox
         {
@@ -516,13 +656,146 @@ internal sealed class PreviewPane : Panel
             BackColor = SystemColors.Window,
             HideSelection = false,
             Font = new Font("Consolas", 10f),
-            Text = data.Text,
+            Text = text,
         };
         box.Select(0, 0);
-        SetView(box, PreviewKind.Text);
-        _textBar.Visible = true;
-        SetHeader(name, $"{type} · {size} · {data.EncodingName}{(data.Truncated ? $" · 앞부분 {FormatSize(TextFile.DefaultLimit)}만 표시" : string.Empty)} · 내장 뷰어");
+        return box;
     }
+
+    private async Task ShowMarkdownAsync(MarkdownSession session, int version)
+    {
+        _markdownSession = session;
+        if (_markdownSourceMode)
+        {
+            ShowMarkdownSource(session);
+            return;
+        }
+
+        MarkdownTheme theme = _markdownTheme;
+        bool dark = IsDarkBackground;
+        MarkdownRenderResult? rendered = await LoadOrNull(() => MarkdownDocument.Render(session.Path, session.Data, theme, dark));
+        if (version != _version)
+            return;
+
+        if (rendered is null)
+        {
+            ShowMarkdownSource(session);
+            return;
+        }
+
+        ShowMarkdownPreview(session, rendered);
+    }
+
+    private void ShowCurrentMarkdown(MarkdownSession session)
+    {
+        if (_markdownSourceMode)
+        {
+            ShowMarkdownSource(session);
+            return;
+        }
+
+        MarkdownRenderResult rendered = MarkdownDocument.Render(session.Path, session.Data, _markdownTheme, IsDarkBackground);
+        ShowMarkdownPreview(session, rendered);
+    }
+
+    private void ShowMarkdownPreview(MarkdownSession session, MarkdownRenderResult rendered)
+    {
+        var view = new MarkdownView(rendered) { Dock = DockStyle.Fill };
+        SetView(view, PreviewKind.Markdown);
+        PopulateMarkdownToc(rendered.Parsed.Toc);
+        UpdateMarkdownBarState();
+        _markdownBar.Visible = true;
+        MarkdownStats stats = rendered.Parsed.Stats;
+        string truncated = session.Data.Truncated ? Loc.F(" · 앞부분 {0}만 표시", FormatSize(TextFile.DefaultLimit)) : string.Empty;
+        string statsText = Loc.F("{0:N0}단어 · 약 {1}분", stats.Words, stats.Minutes);
+        SetHeader(session.Name, $"{session.Type} · {session.Size} · {session.Data.EncodingName} · {statsText}{truncated} · {Loc.T("내장 마크다운 뷰어")}");
+    }
+
+    private void ShowMarkdownSource(MarkdownSession session)
+    {
+        TextBox box = CreateTextBox(session.Data.Text);
+        SetView(box, PreviewKind.Text);
+        UpdateMarkdownBarState();
+        _markdownBar.Visible = true;
+        string truncated = session.Data.Truncated ? Loc.F(" · 앞부분 {0}만 표시", FormatSize(TextFile.DefaultLimit)) : string.Empty;
+        SetHeader(session.Name, $"{session.Type} · {session.Size} · {session.Data.EncodingName}{truncated} · {Loc.T("소스 보기")}");
+    }
+
+    private void UpdateMarkdownBarState()
+    {
+        bool preview = !_markdownSourceMode;
+        _mdPreviewButton.Checked = preview;
+        _mdSourceButton.Checked = !preview;
+        _mdTocButton.Visible = preview;
+        _mdThemeButton.Visible = preview;
+        _mdPreviewSep.Visible = preview;
+        _mdZoom100Button.Visible = preview;
+        _mdZoomInButton.Visible = preview;
+        _mdZoomOutButton.Visible = preview;
+        _mdWrapButton.Visible = !preview;
+    }
+
+    private void PopulateMarkdownToc(IReadOnlyList<MarkdownTocItem> items)
+    {
+        _mdTocButton.DropDownItems.Clear();
+        var shown = items.Where(i => i.Level <= 4).ToList();
+        if (shown.Count == 0)
+        {
+            _mdTocButton.DropDownItems.Add(new ToolStripMenuItem(Loc.T("제목이 없는 문서입니다")) { Enabled = false });
+            return;
+        }
+
+        int minLevel = shown.Min(i => i.Level);
+        foreach (MarkdownTocItem heading in shown)
+        {
+            string indent = new(' ', Math.Max(0, heading.Level - minLevel) * 3);
+            string capturedSlug = heading.Slug;
+            var item = new ToolStripMenuItem($"{indent}{heading.Text}", null, (_, _) =>
+            {
+                if (_view is MarkdownView mdView)
+                    mdView.ScrollToSlug(capturedSlug);
+            })
+            {
+                ToolTipText = $"{heading.Text} ({heading.Line})",
+            };
+            _mdTocButton.DropDownItems.Add(item);
+        }
+    }
+
+    private void BuildMarkdownThemeMenu()
+    {
+        (MarkdownTheme Theme, string Text)[] options =
+        [
+            (MarkdownTheme.Auto, "자동 (앱 테마)"),
+            (MarkdownTheme.Light, "라이트"),
+            (MarkdownTheme.Dark, "다크"),
+            (MarkdownTheme.Sepia, "세피아"),
+        ];
+        foreach ((MarkdownTheme theme, string text) in options)
+        {
+            MarkdownTheme captured = theme;
+            var item = new ToolStripMenuItem(text, null, (_, _) => SetMarkdownTheme(captured))
+            {
+                Tag = captured,
+                Checked = captured == _markdownTheme,
+            };
+            _mdThemeButton.DropDownItems.Add(item);
+        }
+    }
+
+    private void UpdateMarkdownThemeChecks()
+    {
+        foreach (ToolStripMenuItem item in _mdThemeButton.DropDownItems.OfType<ToolStripMenuItem>())
+            item.Checked = item.Tag is MarkdownTheme t && t == _markdownTheme;
+    }
+
+    private ToolStripButton CreateMarkdownButton(string text, string toolTip, Action<MarkdownView> action) =>
+        new(text, null, (_, _) =>
+        {
+            if (_view is MarkdownView mdView)
+                action(mdView);
+        })
+        { ToolTipText = toolTip, DisplayStyle = ToolStripItemDisplayStyle.Text };
 
     private void ShowMessage(string message)
     {

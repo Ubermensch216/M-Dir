@@ -19,7 +19,7 @@ internal static class TextFile
     /// <summary>File name extensions shown as text without asking a preview handler.</summary>
     private static readonly HashSet<string> TextExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".txt", ".log", ".md", ".markdown", ".json", ".jsonc", ".xml", ".xaml", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".config",
+        ".txt", ".log", ".md", ".markdown", ".mdown", ".mkd", ".mkdn", ".mdwn", ".json", ".jsonc", ".xml", ".xaml", ".csv", ".tsv", ".ini", ".cfg", ".conf", ".config",
         ".properties", ".toml", ".yaml", ".yml", ".cs", ".csproj", ".sln", ".slnx", ".props", ".targets", ".vb", ".fs", ".c", ".h",
         ".cpp", ".hpp", ".cc", ".cxx", ".rs", ".go", ".java", ".kt", ".py", ".rb", ".php", ".pl", ".js", ".mjs", ".ts", ".tsx",
         ".jsx", ".css", ".scss", ".less", ".sql", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".psm1", ".lua", ".r", ".swift",
